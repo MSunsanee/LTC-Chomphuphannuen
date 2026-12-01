@@ -349,7 +349,7 @@
   function excessVisitIds(item){
     const required=Number(item?.required||0);if(!required)return new Set();
     const completed=(item.visits||[]).filter(completedVisit).slice().sort((a,b)=>String(a.VisitDate||a.ScheduleDate||a.CreatedAt).localeCompare(String(b.VisitDate||b.ScheduleDate||b.CreatedAt))||String(a.CreatedAt||a.VisitID).localeCompare(String(b.CreatedAt||b.VisitID)));
-    return new Set(completed.slice(required).map(visit=>String(visit.VisitID||'')));
+    return completed.length>required?new Set(completed.map(visit=>String(visit.VisitID||''))):new Set();
   }
   function renderMonthlyPatientDetail(item){
     const p=item.patient,patientId=String(p.PatientID||'').replace(/["'<>]/g,''),month=val('visitMonth')||bangkokMonth(),name=`${p.Prefix||''}${p.FirstName||''} ${p.LastName||''}`.trim()||p.PatientID,address=[p.Address,p.Village&&'หมู่บ้าน '+p.Village,p.Subdistrict&&'ต.'+p.Subdistrict,p.District&&'อ.'+p.District,p.Province&&'จ.'+p.Province].filter(Boolean).join(' '),contact=[p.PrimaryCaregiver&&'ผู้ดูแล '+p.PrimaryCaregiver,(p.CaregiverPhone||p.Phone)&&'โทร. '+(p.CaregiverPhone||p.Phone)].filter(Boolean).join(' · ');
@@ -365,7 +365,7 @@
   function openVisitForPatient(patientId,selectedMonth=''){if(selectedMonth)document.getElementById('visitMonth').value=selectedMonth;const date=monthlyVisitDefaultDate(selectedMonth);openVisit({PatientID:patientId,ScheduleDate:date,VisitDate:date,Status:'เยี่ยมสำเร็จ',VisitType:'CG เยี่ยมบ้าน'})}
   function startVisitFromMonthlyDetail(patientId){const month=val('patientVisitMonth')||val('visitMonth');closeModal('monthlyPatientModal');openVisitForPatient(patientId,month)}
   async function deleteExcessVisit(visitId,patientId){
-    if(!confirm('ยืนยันลบรายการเยี่ยมที่เกินเกณฑ์นี้หรือไม่? รายการจะถูกเก็บเข้าคลังและไม่ถูกนำมานับอีก'))return;
+    if(!confirm('ยืนยันลบรายการเยี่ยมครั้งนี้หรือไม่? หลังลบจำนวนเยี่ยมจะยังไม่ต่ำกว่าเกณฑ์ รายการจะถูกเก็บเข้าคลังและไม่นำมานับอีก'))return;
     try{await API.call('deleteVisit',{id:visitId});toast('ลบรายการเยี่ยมที่เกินเกณฑ์แล้ว');closeModal('monthlyPatientModal');await loadMonthlyVisits();openMonthlyPatientDetail(patientId)}catch(e){toast(e.message,true)}
   }
   function monthlyPrintLabel(month){if(!/^\d{4}-\d{2}$/.test(String(month||'')))return String(month||'');const [year,monthNumber]=month.split('-').map(Number);return new Intl.DateTimeFormat('th-TH',{month:'long',year:'numeric',timeZone:'Asia/Bangkok'}).format(new Date(Date.UTC(year,monthNumber-1,1)))}

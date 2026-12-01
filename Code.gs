@@ -6,7 +6,7 @@
  */
 
 const APP = {
-  VERSION: '1.22.8',
+  VERSION: '1.22.9',
   TZ: 'Asia/Bangkok',
   SESSION_HOURS: 8,
   DEFAULT_ADMIN: 'admin',
@@ -832,9 +832,6 @@ function deleteExcessVisit_(visitId, ctx) {
   const month = dateOnly_(visit.VisitDate || visit.ScheduleDate || visit.CreatedAt).substring(0,7);
   const completed = rowsAsObjects_('VISITS').filter(row => String(row.PatientID) === String(visit.PatientID) && String(row.Status || '').trim().toLowerCase() !== 'archived' && completedVisit_(row) && dateOnly_(row.VisitDate || row.ScheduleDate || row.CreatedAt).substring(0,7) === month).sort((a,b) => String(a.VisitDate || a.ScheduleDate || a.CreatedAt).localeCompare(String(b.VisitDate || b.ScheduleDate || b.CreatedAt)) || String(a.CreatedAt || a.VisitID).localeCompare(String(b.CreatedAt || b.VisitID)));
   if (completed.length <= required) throw new Error('จำนวนการเยี่ยมไม่เกินเกณฑ์ จึงไม่สามารถลบรายการนี้ได้');
-  const removable = new Set(completed.slice(required).map(row => String(row.VisitID)));
-  if (!removable.has(id)) throw new Error('รายการนี้อยู่ภายในจำนวนครั้งตามเกณฑ์ กรุณาเลือกลบเฉพาะรายการที่เกิน');
-
   const note = String(visit.Notes || '').trim(), deletionNote = '[เก็บรายการเยี่ยมเกินเกณฑ์โดย '+ctx.username+' เมื่อ '+now_()+']';
   if (!updateById_('VISITS','VisitID',id,{Status:'archived',Notes:[note,deletionNote].filter(Boolean).join('\n'),UpdatedAt:new Date(),UpdatedBy:ctx.username})) throw new Error('ไม่สามารถลบรายการเยี่ยมได้');
   audit_(ctx,'DELETE_EXCESS_VISIT','VISITS',id,'เก็บรายการเยี่ยมเกินเกณฑ์ เดือน '+month+'; ก่อนลบ '+completed.length+' ครั้ง; เกณฑ์ '+required+' ครั้ง');
