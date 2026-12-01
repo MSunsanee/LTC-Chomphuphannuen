@@ -6,7 +6,7 @@
  */
 
 const APP = {
-  VERSION: '1.24.1',
+  VERSION: '1.24.2',
   TZ: 'Asia/Bangkok',
   SESSION_HOURS: 8,
   DEFAULT_ADMIN: 'admin',
@@ -564,8 +564,36 @@ function exportAssignmentWorkbook_(month, cgName, ctx) {
     SpreadsheetApp.flush();
     const response=UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/'+temp.getId()+'/export?format=xlsx',{headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},muteHttpExceptions:true});
     if(response.getResponseCode()!==200)throw new Error('สร้างไฟล์ Excel ไม่สำเร็จ');
-    return {ok:true,fileName:'ตารางมอบหมาย_'+assignment.cg.replace(/\s+/g,'_')+'_'+assignment.month+'.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',base64:Utilities.base64Encode(response.getContent())};
+    const printableWorkbook=setAssignmentWorkbookPrintLayout_(response.getBlob());
+    return {ok:true,fileName:'ตารางมอบหมาย_'+assignment.cg.replace(/\s+/g,'_')+'_'+assignment.month+'.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',base64:Utilities.base64Encode(printableWorkbook.getBytes())};
   } finally { try{DriveApp.getFileById(temp.getId()).setTrashed(true)}catch(e){} }
+}
+
+function applyAssignmentPrintXml_(xml) {
+  xml=String(xml||'')
+    .replace(/<printOptions\b[^>]*\/>/g,'')
+    .replace(/<pageMargins\b[^>]*\/>/g,'')
+    .replace(/<pageSetup\b[^>]*\/>/g,'');
+  if(/<sheetPr\b[^>]*\/>/.test(xml)){
+    xml=xml.replace(/<sheetPr\b([^>]*)\/>/,function(match,attrs){return '<sheetPr'+attrs+'><pageSetUpPr fitToPage="1"/></sheetPr>'});
+  }else if(/<sheetPr\b[^>]*>[\s\S]*?<\/sheetPr>/.test(xml)){
+    xml=xml.replace(/<sheetPr\b([^>]*)>([\s\S]*?)<\/sheetPr>/,function(match,attrs,content){return '<sheetPr'+attrs+'>'+content.replace(/<pageSetUpPr\b[^>]*\/>/g,'')+'<pageSetUpPr fitToPage="1"/></sheetPr>'});
+  }else{
+    xml=xml.replace(/(<worksheet\b[^>]*>)/,'$1<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>');
+  }
+  const printXml='<printOptions horizontalCentered="1" verticalCentered="0"/><pageMargins left="0.25" right="0.25" top="0.35" bottom="0.35" header="0.15" footer="0.15"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="1" usePrinterDefaults="0"/>';
+  const laterTag=/<(?:headerFooter|rowBreaks|colBreaks|customProperties|cellWatches|ignoredErrors|smartTags|drawing|legacyDrawing|legacyDrawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst)\b/;
+  const match=laterTag.exec(xml);
+  return match?xml.substring(0,match.index)+printXml+xml.substring(match.index):xml.replace('</worksheet>',printXml+'</worksheet>');
+}
+
+function setAssignmentWorkbookPrintLayout_(xlsxBlob) {
+  const files=Utilities.unzip(xlsxBlob).map(function(file){
+    const name=String(file.getName()||'').replace(/\\/g,'/');
+    if(!/^xl\/worksheets\/sheet\d+\.xml$/i.test(name))return file;
+    return Utilities.newBlob(applyAssignmentPrintXml_(file.getDataAsString('UTF-8')),'application/xml',file.getName());
+  });
+  return Utilities.zip(files,'ตารางมอบหมายงาน.xlsx');
 }
 
 function importCarePlanFile_(file, patientId, ctx) {
