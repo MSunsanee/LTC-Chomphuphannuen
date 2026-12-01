@@ -6,7 +6,7 @@
  */
 
 const APP = {
-  VERSION: '1.23.0',
+  VERSION: '1.23.1',
   TZ: 'Asia/Bangkok',
   SESSION_HOURS: 8,
   DEFAULT_ADMIN: 'admin',
@@ -78,7 +78,7 @@ function onOpen() {
     .addItem('ติดตั้ง/ซ่อมแซมโครงสร้างระบบ', 'setupSystem')
     .addItem('เติมกลุ่มผู้ป่วยจากข้อมูลเดิม', 'backfillPatientGroups')
     .addItem('ซิงก์ชื่อ CG ให้ตรงกันทั้งระบบ', 'syncAllCgNames')
-    .addItem('อนุญาตการแนบรูปเยี่ยมบ้าน', 'authorizeVisitPhotoStorage')
+    .addItem('อนุญาต Drive, Docs และไฟล์ Excel', 'authorizeVisitPhotoStorage')
     .addItem('รีเซ็ตรหัส admin เป็น 1234', 'resetAdminPassword')
     .addItem('ล้าง Session ที่หมดอายุ', 'cleanupSessions')
     .addToUi();
@@ -1039,14 +1039,28 @@ function isDriveAuthorizationError_(error) {
   return /DriveApp|googleapis\.com\/auth\/drive|authorization|permission|ไม่ได้รับอนุญาต|สิทธิ์/i.test(String(error && error.message ? error.message : error));
 }
 
-// เรียกจากเมนู Google Sheet เพียงครั้งเดียว เพื่อขอสิทธิ์ Drive สำหรับเก็บรูปหลักฐาน
+// เรียกจากเมนู Google Sheet หรือหน้า Apps Script เพียงครั้งเดียว
+// เพื่อขอสิทธิ์ Drive, Docs, Sheets และ UrlFetch ที่ใช้กับ Care Plan/ไฟล์ Excel
 function authorizeVisitPhotoStorage() {
   const folder = getVisitPhotoFolder_();
-  const testFile = folder.createFile(Utilities.newBlob('LTC photo storage authorization test', 'text/plain', 'LTC-photo-permission-test.txt'));
-  testFile.setTrashed(true);
+  let testFile, testSpreadsheet, testDocument;
+  try {
+    testFile = folder.createFile(Utilities.newBlob('LTC authorization test', 'text/plain', 'LTC-permission-test.txt'));
+    testSpreadsheet = SpreadsheetApp.create('LTC permission test');
+    testSpreadsheet.getSheets()[0].getRange('A1').setValue('ทดสอบสิทธิ์สร้างไฟล์ Excel');
+    testDocument = DocumentApp.create('LTC permission test');
+    testDocument.getBody().setText('ทดสอบสิทธิ์อ่าน Care Plan');
+    testDocument.saveAndClose();
+    const response = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files?pageSize=1&fields=files(id)', {headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},muteHttpExceptions:true});
+    if (response.getResponseCode() < 200 || response.getResponseCode() >= 300) throw new Error('ไม่สามารถยืนยันสิทธิ์ Google Drive API ได้');
+  } finally {
+    try { if (testFile) testFile.setTrashed(true); } catch (e) {}
+    try { if (testSpreadsheet) DriveApp.getFileById(testSpreadsheet.getId()).setTrashed(true); } catch (e) {}
+    try { if (testDocument) DriveApp.getFileById(testDocument.getId()).setTrashed(true); } catch (e) {}
+  }
   // ใช้ toast ซึ่งไม่หยุดการทำงาน ต่างจาก Ui.alert ที่รอผู้ใช้กดปิดและอาจหมดเวลาเมื่อเรียกจากหน้า Apps Script
-  SpreadsheetApp.getActiveSpreadsheet().toast('อนุญาตการแนบรูปเรียบร้อยแล้ว สามารถกลับไปบันทึกการเยี่ยมบ้านได้', 'ระบบ LTC', 8);
-  return {ok:true,folderId:folder.getId()};
+  SpreadsheetApp.getActiveSpreadsheet().toast('อนุญาต Drive, Docs, Sheets และการสร้างไฟล์เรียบร้อยแล้ว', 'ระบบ LTC', 8);
+  return {ok:true,folderId:folder.getId(),message:'AUTHORIZED_ALL'};
 }
 
 function getContractMaster_(ctx) {
