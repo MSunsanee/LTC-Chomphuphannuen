@@ -6,7 +6,7 @@
  */
 
 const APP = {
-  VERSION: '1.23.1',
+  VERSION: '1.24.0',
   TZ: 'Asia/Bangkok',
   SESSION_HOURS: 8,
   DEFAULT_ADMIN: 'admin',
@@ -218,6 +218,7 @@ function route_(action, payload, event) {
     case 'listCarePlans': return listRecords_('CARE_PLANS', payload, ctx);
     case 'saveCarePlan': requireRole_(ctx, ['admin','manager','cm']); return saveRecord_('CARE_PLANS', 'CarePlanID', 'CP', payload.data, ctx);
     case 'importCarePlanFile': requireRole_(ctx, ['admin','manager','cm']); return importCarePlanFile_(payload.file, payload.patientId, ctx);
+    case 'saveImportedCarePlans': requireRole_(ctx, ['admin','manager','cm']); return saveImportedCarePlans_(payload.items, ctx);
     case 'getAssignments': return getAssignments_(payload.month, payload.cg, ctx);
     case 'exportAssignmentWorkbook': return exportAssignmentWorkbook_(payload.month, payload.cg, ctx);
     case 'listAlerts': return listRecords_('ALERTS', payload, ctx);
@@ -555,28 +556,125 @@ function exportAssignmentWorkbook_(month, cgName, ctx) {
 }
 
 function importCarePlanFile_(file, patientId, ctx) {
-  if (!patientId) throw new Error('กรุณาเลือกผู้ป่วย');
-  assertPatientAccess_(patientId,ctx);
   if (!file || !file.dataUrl) throw new Error('กรุณาเลือกไฟล์ Care Plan');
   const match=String(file.dataUrl).match(/^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/); if(!match)throw new Error('ไฟล์ไม่ถูกต้อง');
-  const bytes=Utilities.base64Decode(match[2]); if(bytes.length>8000000)throw new Error('ไฟล์ต้องมีขนาดไม่เกิน 8 MB');
+  const bytes=Utilities.base64Decode(match[2]); if(bytes.length>20000000)throw new Error('ไฟล์ต้องมีขนาดไม่เกิน 20 MB');
   const mime=match[1], name=String(file.name||'care-plan').replace(/[\\/:*?"<>|]/g,'_').substring(0,120), folder=getCarePlanImportFolder_(), original=folder.createFile(Utilities.newBlob(bytes,mime,name));
-  original.setDescription('Care Plan นำเข้าโดย '+ctx.username+' สำหรับผู้ป่วย '+patientId);
+  original.setDescription('Care Plan นำเข้าโดย '+ctx.username+(patientId?' สำหรับผู้ป่วย '+patientId:' • ไฟล์รวมหลายผู้ป่วย'));
   let text='';
   if(/^text\//.test(mime)||/\.(txt|csv|md)$/i.test(name)) text=Utilities.newBlob(bytes,mime,name).getDataAsString('UTF-8');
   else text=extractCarePlanTextByConversion_(bytes,mime,name);
   text=String(text||'').replace(/\u0000/g,'').trim(); if(!text)throw new Error('ไม่พบข้อความที่อ่านได้ในไฟล์ กรุณาตรวจไฟล์หรือกรอก Care Plan ด้วยตนเอง');
+  if (!patientId) {
+    const batch=analyzeCarePlanBatchText_(text,original.getId(),name,ctx);
+    audit_(ctx,'IMPORT_CARE_PLAN_BATCH','CARE_PLANS','',name+' • จับคู่ '+batch.matched+' ราย');
+    return {ok:true,mode:'batch',data:batch};
+  }
+  assertPatientAccess_(patientId,ctx);
   const analysis=analyzeCarePlanText_(text);
   audit_(ctx,'IMPORT_CARE_PLAN','CARE_PLANS',String(patientId),'นำเข้า '+name);
-  return {ok:true,data:Object.assign(analysis,{PatientID:patientId,SourceFileId:original.getId(),SourceFileName:name,SourceSummary:text.substring(0,1500),PlanDate:dateOnly_(new Date()),StartDate:dateOnly_(new Date()),Version:1,Status:'ร่าง',Notes:'นำเข้าจากไฟล์ '+name+' • กรุณาตรวจทานข้อมูลที่วิเคราะห์ก่อนบันทึก'})};
+  return {ok:true,mode:'single',data:Object.assign(analysis,carePlanImportBase_(patientId,original.getId(),name,text))};
+}
+
+function carePlanImportBase_(patientId,fileId,fileName,sourceText) {
+  return {PatientID:patientId||'',SourceFileId:fileId,SourceFileName:fileName,SourceSummary:String(sourceText||'').substring(0,1500),PlanDate:dateOnly_(new Date()),StartDate:dateOnly_(new Date()),Version:1,Status:'ร่าง',Notes:'นำเข้าจากไฟล์ '+fileName+' • กรุณาตรวจทานข้อมูลที่วิเคราะห์ก่อนบันทึก'};
+}
+
+function regexEscape_(value) { return String(value||'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&'); }
+function compactName_(value) { return String(value||'').toLowerCase().replace(/[\s\-–—_.(),/\\]+/g,'').replace(/^(นาย|นางสาว|นาง|เด็กชาย|เด็กหญิง|ด\.ช\.|ด\.ญ\.)/,''); }
+function patientDisplayName_(patient) { return ((patient.Prefix||'')+(patient.FirstName||'')+' '+(patient.LastName||'')).trim(); }
+
+function bestCarePlanAnchor_(text,patient) {
+  const candidates=[];
+  const citizen=String(patient.CitizenID||'').replace(/\D/g,'');
+  if(citizen.length===13)candidates.push({regex:new RegExp(citizen.split('').map(regexEscape_).join('[^0-9]{0,3}'),'g'),confidence:100,method:'เลขบัตรประชาชน'});
+  const patientId=String(patient.PatientID||'').trim();
+  if(patientId.length>=4)candidates.push({regex:new RegExp(regexEscape_(patientId),'gi'),confidence:96,method:'รหัสผู้ป่วย'});
+  const first=String(patient.FirstName||'').trim(),last=String(patient.LastName||'').trim(),prefix=String(patient.Prefix||'').trim();
+  if(first&&last){
+    const gap='[\\s\u00a0._-]{0,12}';
+    candidates.push({regex:new RegExp((prefix?regexEscape_(prefix)+gap:'')+regexEscape_(first)+gap+regexEscape_(last),'g'),confidence:92,method:'ชื่อ-นามสกุล'});
+    candidates.push({regex:new RegExp(regexEscape_(first)+gap+regexEscape_(last),'g'),confidence:86,method:'ชื่อ-นามสกุล'});
+  }
+  let best=null;
+  candidates.forEach(candidate=>{
+    let found,count=0;
+    while((found=candidate.regex.exec(text))&&count++<30){
+      const before=text.substring(Math.max(0,found.index-100),found.index),after=text.substring(found.index,Math.min(text.length,found.index+3000));
+      const keywordHits=(after.match(/ปัญหา|วินิจฉัย|เป้าหมาย|กิจกรรม|การดูแล|ประเมิน|อุปกรณ์|ADL/gi)||[]).length;
+      const labelBonus=/(ชื่อ(?:ผู้ป่วย|ผู้สูงอายุ)?|ชื่อ\s*-?\s*สกุล|เลขบัตร|HN|รหัส)/i.test(before)?8:0;
+      const score=candidate.confidence+Math.min(keywordHits,12)+labelBonus;
+      if(!best||score>best.score||(score===best.score&&found.index<best.index))best={index:found.index,length:found[0].length,confidence:candidate.confidence,method:candidate.method,score:score};
+      if(found[0].length===0)candidate.regex.lastIndex++;
+    }
+  });
+  return best;
+}
+
+function extractProbablePatientNames_(text) {
+  const names=[],seen={};
+  const regex=/(?:นาย|นางสาว|นาง|เด็กชาย|เด็กหญิง|ด\.ช\.|ด\.ญ\.)\s*[ก-๙A-Za-z]{2,}(?:\s+[ก-๙A-Za-z]{2,}){1,2}/g;
+  let match;
+  while((match=regex.exec(String(text||'')))&&names.length<150){const name=match[0].replace(/\s+/g,' ').trim(),key=compactName_(name);if(key&&!seen[key]){seen[key]=true;names.push(name)}}
+  return names;
+}
+
+function analyzeCarePlanBatchText_(text,fileId,fileName,ctx) {
+  const patients=rowsAsObjects_('PATIENTS').filter(patient=>String(patient.Status||'').trim().toLowerCase()!=='archived');
+  const anchored=[];
+  patients.forEach(patient=>{const anchor=bestCarePlanAnchor_(text,patient);if(anchor)anchored.push({patient:patient,anchor:anchor})});
+  anchored.sort((a,b)=>a.anchor.index-b.anchor.index||b.anchor.confidence-a.anchor.confidence);
+  const unique=[],occupied={};
+  anchored.forEach(item=>{const key=String(item.anchor.index);if(!occupied[key]){occupied[key]=item;unique.push(item)}else if(item.anchor.confidence>occupied[key].anchor.confidence){const index=unique.indexOf(occupied[key]);unique[index]=item;occupied[key]=item}});
+  unique.sort((a,b)=>a.anchor.index-b.anchor.index);
+  const items=unique.map((item,index)=>{
+    const start=item.anchor.index,end=index+1<unique.length?unique[index+1].anchor.index:Math.min(text.length,start+18000),section=text.substring(start,Math.max(start+1,end)).trim(),analysis=analyzeCarePlanText_(section);
+    return Object.assign(analysis,carePlanImportBase_(item.patient.PatientID,fileId,fileName,section),{PatientName:patientDisplayName_(item.patient),MatchMethod:item.anchor.method,MatchConfidence:item.anchor.confidence});
+  });
+  const matchedNames={}; unique.forEach(item=>{matchedNames[compactName_(patientDisplayName_(item.patient))]=true});
+  const unmatchedNames=extractProbablePatientNames_(text).filter(name=>!matchedNames[compactName_(name)]).slice(0,80);
+  if(!items.length)items.push(Object.assign(analyzeCarePlanText_(text),carePlanImportBase_('',fileId,fileName,text),{PatientName:'',MatchMethod:'ไม่พบชื่อในทะเบียน',MatchConfidence:0}));
+  return {items:items,matched:items.filter(item=>item.PatientID).length,total:items.length,unmatchedNames:unmatchedNames,fileName:fileName,sourceFileId:fileId};
+}
+
+function saveImportedCarePlans_(items,ctx) {
+  if(!Array.isArray(items)||!items.length)throw new Error('ยังไม่มี Care Plan ที่เลือกบันทึก');
+  if(items.length>100)throw new Error('บันทึกได้ครั้งละไม่เกิน 100 ราย');
+  const patients=rowsAsObjects_('PATIENTS'),patientIds={}; patients.forEach(patient=>patientIds[String(patient.PatientID)]=true);
+  const existing=rowsAsObjects_('CARE_PLANS'),versions={}; existing.forEach(plan=>{const id=String(plan.PatientID||''),version=Number(plan.Version||0);versions[id]=Math.max(versions[id]||0,version)});
+  const sheet=getSheet_('CARE_PLANS'),headers=sheet.getRange(1,1,1,sheet.getLastColumn()).getValues()[0],now=new Date(),seen={};
+  const rows=items.map(item=>{
+    const patientId=String(item&&item.PatientID||'').trim();
+    if(!patientId||!patientIds[patientId])throw new Error('มีรายการที่ยังไม่ได้จับคู่ผู้ป่วยในทะเบียน');
+    if(seen[patientId])throw new Error('พบผู้ป่วยซ้ำในชุดนำเข้า: '+patientId);
+    seen[patientId]=true;
+    const clean=sanitizeObject_(item,APP.SHEETS.CARE_PLANS); clean.CarePlanID=makeId_('CP'); clean.PatientID=patientId; clean.Version=(versions[patientId]||0)+1; clean.Status=clean.Status||'ร่าง'; clean.CreatedAt=now; clean.CreatedBy=ctx.username; clean.UpdatedAt=now; clean.UpdatedBy=ctx.username;
+    return {id:clean.CarePlanID,row:headers.map(header=>clean[header]===undefined?'':clean[header])};
+  });
+  if(rows.length)sheet.getRange(sheet.getLastRow()+1,1,rows.length,headers.length).setValues(rows.map(item=>item.row));
+  clearDataCache_('CARE_PLANS'); audit_(ctx,'IMPORT_CARE_PLAN_BATCH_SAVE','CARE_PLANS','',String(rows.length)+' ราย');
+  return {ok:true,saved:rows.length,ids:rows.map(item=>item.id)};
 }
 
 function extractCarePlanTextByConversion_(bytes,mime,name){
-  const spreadsheet=/spreadsheet|excel|\.xlsx?$/i.test(mime+' '+name),targetMime=spreadsheet?'application/vnd.google-apps.spreadsheet':'application/vnd.google-apps.document',boundary='ltc_'+Utilities.getUuid().replace(/-/g,''),meta=JSON.stringify({name:'อ่าน Care Plan '+name,mimeType:targetMime});
-  const parts=['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+meta+'\r\n--'+boundary+'\r\nContent-Type: '+mime+'\r\n\r\n']; let all=[]; parts.forEach(p=>all=all.concat(Utilities.newBlob(p).getBytes())); all=all.concat(bytes,Utilities.newBlob('\r\n--'+boundary+'--').getBytes());
-  const response=UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&ocrLanguage=th&fields=id',{method:'post',contentType:'multipart/related; boundary='+boundary,payload:all,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},muteHttpExceptions:true});
-  if(response.getResponseCode()<200||response.getResponseCode()>=300)throw new Error('ไม่สามารถอ่านไฟล์ชนิดนี้ได้'); const id=JSON.parse(response.getContentText()).id;
+  const spreadsheet=/spreadsheet|excel|\.xlsx?$/i.test(mime+' '+name),targetMime=spreadsheet?'application/vnd.google-apps.spreadsheet':'application/vnd.google-apps.document',id=uploadConvertedCarePlanFile_(bytes,mime,name,targetMime);
   try { if(spreadsheet){const ss=SpreadsheetApp.openById(id);return ss.getSheets().map(s=>s.getDataRange().getDisplayValues().map(r=>r.join('\t')).join('\n')).join('\n')} return DocumentApp.openById(id).getBody().getText(); } finally { try{DriveApp.getFileById(id).setTrashed(true)}catch(e){} }
+}
+
+function uploadConvertedCarePlanFile_(bytes,mime,name,targetMime) {
+  const token=ScriptApp.getOAuthToken(),meta=JSON.stringify({name:'อ่าน Care Plan '+name,mimeType:targetMime}),base='https://www.googleapis.com/upload/drive/v3/files?ocrLanguage=th&fields=id';
+  if(bytes.length>5000000){
+    const start=UrlFetchApp.fetch(base+'&uploadType=resumable',{method:'post',contentType:'application/json; charset=UTF-8',payload:meta,headers:{Authorization:'Bearer '+token,'X-Upload-Content-Type':mime,'X-Upload-Content-Length':String(bytes.length)},followRedirects:false,muteHttpExceptions:true});
+    if(start.getResponseCode()<200||start.getResponseCode()>=300)throw new Error('เริ่มอัปโหลดไฟล์ขนาดใหญ่ไม่สำเร็จ');
+    const headers=start.getAllHeaders(),location=headers.Location||headers.location; if(!location)throw new Error('ไม่พบช่องทางอัปโหลดไฟล์ขนาดใหญ่');
+    const upload=UrlFetchApp.fetch(location,{method:'put',contentType:mime,payload:bytes,headers:{Authorization:'Bearer '+token},muteHttpExceptions:true});
+    if(upload.getResponseCode()<200||upload.getResponseCode()>=300)throw new Error('อัปโหลดและแปลงไฟล์ขนาดใหญ่ไม่สำเร็จ');
+    return JSON.parse(upload.getContentText()).id;
+  }
+  const boundary='ltc_'+Utilities.getUuid().replace(/-/g,''),parts=['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+meta+'\r\n--'+boundary+'\r\nContent-Type: '+mime+'\r\n\r\n']; let all=[]; parts.forEach(part=>all=all.concat(Utilities.newBlob(part).getBytes())); all=all.concat(bytes,Utilities.newBlob('\r\n--'+boundary+'--').getBytes());
+  const response=UrlFetchApp.fetch(base+'&uploadType=multipart',{method:'post',contentType:'multipart/related; boundary='+boundary,payload:all,headers:{Authorization:'Bearer '+token},muteHttpExceptions:true});
+  if(response.getResponseCode()<200||response.getResponseCode()>=300)throw new Error('ไม่สามารถอ่านไฟล์ชนิดนี้ได้');
+  return JSON.parse(response.getContentText()).id;
 }
 
 function analyzeCarePlanText_(text){
