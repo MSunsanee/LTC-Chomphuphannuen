@@ -6,7 +6,7 @@
  */
 
 const APP = {
-  VERSION: '1.22.10',
+  VERSION: '1.23.0',
   TZ: 'Asia/Bangkok',
   SESSION_HOURS: 8,
   DEFAULT_ADMIN: 'admin',
@@ -17,7 +17,7 @@ const APP = {
     SESSIONS: ['Token','UserID','Username','Role','CreatedAt','ExpiresAt','LastSeen','Status'],
     PATIENTS: ['PatientID','CitizenID','Prefix','FirstName','LastName','BirthDate','Age','Sex','Phone','Address','Village','Subdistrict','District','Province','Latitude','Longitude','CareRight','ADLScore','PatientGroup','DependencyLevel','RiskLevel','Status','CM','CG','PrimaryCaregiver','CaregiverPhone','Diseases','DrugAllergy','Medications','StartDate','LastVisit','NextVisit','Consent','Notes','CreatedAt','CreatedBy','UpdatedAt','UpdatedBy'],
     ASSESSMENTS: ['AssessmentID','PatientID','AssessmentDate','AssessmentType','ADLScore','DependencyLevel','FallRisk','PressureSoreRisk','NutritionRisk','Cognition','Depression','PainScore','CaregiverBurden','EnvironmentRisk','Summary','Assessor','CreatedAt','CreatedBy','FallRiskScore','NutritionScore','SuicideRisk','Advice','AssessmentData','UpdatedAt','UpdatedBy'],
-    CARE_PLANS: ['CarePlanID','PatientID','Version','PlanDate','StartDate','EndDate','Problems','Goals','Activities','Frequency','Responsible','Indicators','BudgetPlan','Status','ApprovedBy','ApprovedAt','ReviewDate','Notes','CreatedAt','CreatedBy','UpdatedAt','UpdatedBy'],
+    CARE_PLANS: ['CarePlanID','PatientID','Version','PlanDate','StartDate','EndDate','Problems','Goals','Activities','Frequency','Responsible','Indicators','BudgetPlan','Status','ApprovedBy','ApprovedAt','ReviewDate','EquipmentNeeds','SourceFileId','SourceFileName','SourceSummary','Notes','CreatedAt','CreatedBy','UpdatedAt','UpdatedBy'],
     VISITS: ['VisitID','PatientID','ScheduleDate','VisitDate','StartTime','EndTime','Visitor','VisitType','Status','Temperature','Pulse','Respiration','Systolic','Diastolic','SpO2','DTX','Weight','PainScore','Activities','Problems','Actions','Advice','Referral','NextVisit','Latitude','Longitude','PhotoURL','CMReview','Reviewer','ReviewedAt','Notes','CreatedAt','CreatedBy','UpdatedAt','UpdatedBy'],
     ALERTS: ['AlertID','PatientID','AlertDate','Level','Category','Message','Status','AssignedTo','AcknowledgedAt','Response','ClosedAt','CreatedBy','CreatedAt'],
     STAFF: ['StaffID','UserID','Prefix','FirstName','LastName','Role','BirthDate','Age','Phone','Address','HouseNo','Moo','Village','Subdistrict','District','Province','BankName','BankAccountName','TrainingDate','CertificateExpiry','Status','PatientCount','Notes','CreatedAt','CreatedBy','UpdatedAt','UpdatedBy'],
@@ -109,14 +109,16 @@ function ensureSystemReady_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const patients = ss.getSheetByName('PATIENTS');
   const assessments = ss.getSheetByName('ASSESSMENTS');
+  const carePlans = ss.getSheetByName('CARE_PLANS');
   const staff = ss.getSheetByName('STAFF');
   const users = ss.getSheetByName('USERS');
   const missingCore = !patients || !ss.getSheetByName('USERS') || !ss.getSheetByName('SESSIONS');
   const missingPatientGroup = patients && !patients.getRange(1,1,1,Math.max(patients.getLastColumn(),1)).getValues()[0].includes('PatientGroup');
   const missingAssessmentData = assessments && !assessments.getRange(1,1,1,Math.max(assessments.getLastColumn(),1)).getValues()[0].includes('AssessmentData');
+  const missingCarePlanImports = carePlans && !carePlans.getRange(1,1,1,Math.max(carePlans.getLastColumn(),1)).getValues()[0].includes('EquipmentNeeds');
   const missingStaffUserId = staff && !staff.getRange(1,1,1,Math.max(staff.getLastColumn(),1)).getValues()[0].includes('UserID');
   const missingMustChangePassword = users && !users.getRange(1,1,1,Math.max(users.getLastColumn(),1)).getValues()[0].includes('MustChangePassword');
-  if (missingCore || !assessments || !staff || !ss.getSheetByName('CONTRACTS') || missingPatientGroup || missingAssessmentData || missingStaffUserId || missingMustChangePassword) setupSystem();
+  if (missingCore || !assessments || !carePlans || !staff || !ss.getSheetByName('CONTRACTS') || missingPatientGroup || missingAssessmentData || missingCarePlanImports || missingStaffUserId || missingMustChangePassword) setupSystem();
   else {
     clearSensitiveStaffData_();
     backfillPatientGroups_();
@@ -215,6 +217,9 @@ function route_(action, payload, event) {
     case 'saveAssessment': return saveAssessment_(payload.data, ctx);
     case 'listCarePlans': return listRecords_('CARE_PLANS', payload, ctx);
     case 'saveCarePlan': requireRole_(ctx, ['admin','manager','cm']); return saveRecord_('CARE_PLANS', 'CarePlanID', 'CP', payload.data, ctx);
+    case 'importCarePlanFile': requireRole_(ctx, ['admin','manager','cm']); return importCarePlanFile_(payload.file, payload.patientId, ctx);
+    case 'getAssignments': return getAssignments_(payload.month, payload.cg, ctx);
+    case 'exportAssignmentWorkbook': return exportAssignmentWorkbook_(payload.month, payload.cg, ctx);
     case 'listAlerts': return listRecords_('ALERTS', payload, ctx);
     case 'saveAlert': return savePatientLinkedRecord_('ALERTS', 'AlertID', 'AL', payload.data, ctx);
     case 'listStaff': return listStaff_(payload, ctx);
@@ -499,6 +504,89 @@ function listRecords_(sheetName, payload, ctx) {
   // noticeably delays read-only screens. Create/update/login remain audited.
   return {ok:true,data:rows,total:total,limit:limit,offset:offset};
 }
+
+function getAssignments_(month, cgName, ctx) {
+  month = String(month || '').trim();
+  if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('กรุณาเลือกเดือนให้ถูกต้อง');
+  let patients = rowsAsObjects_('PATIENTS').filter(isCurrentCarePatient_);
+  if (isCg_(ctx)) patients = patients.filter(patient => isPatientAssignedTo_(patient,ctx));
+  const selected = normalizeAssignee_(isCg_(ctx) ? visitorNameForCtx_(ctx) : cgName);
+  if (selected) patients = patients.filter(patient => {
+    const assigned = normalizeAssignee_(patient.CG);
+    return assigned && (assigned === selected || assigned.includes(selected) || selected.includes(assigned));
+  });
+  const patientIds = new Set(patients.map(patient => String(patient.PatientID)));
+  const visits = rowsAsObjects_('VISITS').filter(visit => patientIds.has(String(visit.PatientID)) && String(visit.Status || '').trim().toLowerCase() !== 'archived' && dateOnly_(visit.VisitDate || visit.ScheduleDate || visit.CreatedAt).substring(0,7) === month);
+  const rows = patients.map(patient => {
+    const patientVisits = visits.filter(visit => String(visit.PatientID) === String(patient.PatientID)).sort((a,b) => dateOnly_(a.VisitDate || a.ScheduleDate).localeCompare(dateOnly_(b.VisitDate || b.ScheduleDate)));
+    const completed = patientVisits.filter(completedVisit_), group = normalizePatientGroup_(patient.PatientGroup) || normalizePatientGroup_(patient.DependencyLevel), required = Number(MONTHLY_VISIT_TARGETS[group] || 0);
+    const weeks = [[],[],[],[]];
+    completed.forEach(visit => { const date = dateOnly_(visit.VisitDate || visit.ScheduleDate); const day = Number(date.substring(8,10)); if (day) weeks[Math.min(Math.floor((day-1)/7),3)].push(date); });
+    return {PatientID:patient.PatientID,Prefix:patient.Prefix,FirstName:patient.FirstName,LastName:patient.LastName,ADLScore:patient.ADLScore,Village:patient.Village,PatientGroup:group,CG:patient.CG,Required:required,Completed:completed.length,Weeks:weeks,Status:required ? (completed.length >= required ? 'ครบเกณฑ์' : 'ขาด '+(required-completed.length)+' ครั้ง') : 'ยังไม่กำหนดกลุ่ม'};
+  }).sort((a,b) => String(a.CG || '').localeCompare(String(b.CG || ''),'th') || String(a.FirstName || '').localeCompare(String(b.FirstName || ''),'th'));
+  const cgNames = [...new Set(rowsAsObjects_('PATIENTS').filter(isCurrentCarePatient_).map(row => String(row.CG || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b,'th'));
+  return {ok:true,data:{month:month,cg:selected ? (rows[0] && rows[0].CG || cgName || visitorNameForCtx_(ctx)) : '',cgNames:isCg_(ctx)?[visitorNameForCtx_(ctx)]:cgNames,rows:rows,summary:{patients:rows.length,required:rows.reduce((s,r)=>s+r.Required,0),completed:rows.reduce((s,r)=>s+r.Completed,0),completePatients:rows.filter(r=>r.Required&&r.Completed>=r.Required).length}}};
+}
+
+function exportAssignmentWorkbook_(month, cgName, ctx) {
+  const assignment = getAssignments_(month,cgName,ctx).data;
+  if (!String(assignment.cg || '').trim()) throw new Error('กรุณาเลือก CG ก่อนส่งออกไฟล์รายบุคคล');
+  const [year,monthNo] = assignment.month.split('-').map(Number), thaiYear = year + 543, thaiMonths = ['','มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
+  const temp = SpreadsheetApp.create('ตารางมอบหมายงาน '+assignment.cg+' '+thaiMonths[monthNo]+' '+thaiYear), sheet = temp.getSheets()[0];
+  try {
+    sheet.setName(String(assignment.cg).replace(/[\\/?*\[\]:]/g,' ').substring(0,80) || 'CG'); sheet.setHiddenGridlines(true);
+    sheet.getRange('A1:P1').merge().setValue('ปฏิทินการปฏิบัติงานของ CG ตามแผนการดูแล').setFontSize(16).setFontWeight('bold').setHorizontalAlignment('center');
+    sheet.getRange('A2:P2').merge().setValue('ชื่อหน่วยบริการ โรงพยาบาลส่งเสริมสุขภาพตำบลบ้านชมภูพานเหนือ  ชื่อ อปท. เทศบาลสร้างค้อ  อำเภอภูพาน  จังหวัดสกลนคร').setHorizontalAlignment('center');
+    sheet.getRange('A3:P3').merge().setValue('ประจำเดือน '+thaiMonths[monthNo]+' '+thaiYear+'  •  CG '+assignment.cg).setFontWeight('bold').setHorizontalAlignment('center');
+    sheet.getRange('A4:P5').setValues([['ลำดับ','ชื่อ-สกุล','ADL','หมู่','กลุ่ม','','','', 'สัปดาห์ที่ 1','สัปดาห์ที่ 2','สัปดาห์ที่ 3','สัปดาห์ที่ 4','เยี่ยมเดือนละ (ครั้ง)','จำนวน(ชม.)','ชื่อ CG ผู้ปฏิบัติงาน','สถานะ'],['','','','',1,2,3,4,'','','','','','','','']]);
+    sheet.getRange('A4:P5').setBackground('#d9ead3').setFontWeight('bold').setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(true).setBorder(true,true,true,true,true,true);
+    ['A4:A5','B4:B5','C4:C5','D4:D5','I4:I5','J4:J5','K4:K5','L4:L5','M4:M5','N4:N5','O4:O5','P4:P5'].forEach(r=>sheet.getRange(r).merge()); sheet.getRange('E4:H4').merge();
+    if (assignment.rows.length) {
+      const values = assignment.rows.map((r,i)=>[i+1,(r.Prefix||'')+(r.FirstName||'')+' '+(r.LastName||''),r.ADLScore||'',r.Village||'',r.PatientGroup==='1'?'X':'',r.PatientGroup==='2'?'X':'',r.PatientGroup==='3'?'X':'',r.PatientGroup==='4'?'X':'',...r.Weeks.map(w=>w.map(d=>d.substring(8,10)).join(', ')),r.Required,'30 นาที-2 ชม.',r.CG||assignment.cg,r.Status]);
+      sheet.getRange(6,1,values.length,16).setValues(values).setVerticalAlignment('middle').setWrap(true).setBorder(true,true,true,true,true,true); sheet.setRowHeights(6,values.length,32);
+    }
+    const noteRow=6+Math.max(assignment.rows.length,1)+1; sheet.getRange(noteRow,1,1,16).merge().setValue('หมายเหตุ: กลุ่ม 1 เยี่ยม 2 ครั้ง/เดือน, กลุ่ม 2-3 เยี่ยม 4 ครั้ง/เดือน, กลุ่ม 4 เยี่ยมตามแผนการดูแล').setWrap(true);
+    [44,170,45,45,30,30,30,30,75,75,75,75,70,85,150,85].forEach((width,index)=>sheet.setColumnWidth(index+1,width)); sheet.setFrozenRows(5);
+    SpreadsheetApp.flush();
+    const response=UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/'+temp.getId()+'/export?format=xlsx',{headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},muteHttpExceptions:true});
+    if(response.getResponseCode()!==200)throw new Error('สร้างไฟล์ Excel ไม่สำเร็จ');
+    return {ok:true,fileName:'ตารางมอบหมาย_'+assignment.cg.replace(/\s+/g,'_')+'_'+assignment.month+'.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',base64:Utilities.base64Encode(response.getContent())};
+  } finally { try{DriveApp.getFileById(temp.getId()).setTrashed(true)}catch(e){} }
+}
+
+function importCarePlanFile_(file, patientId, ctx) {
+  if (!patientId) throw new Error('กรุณาเลือกผู้ป่วย');
+  assertPatientAccess_(patientId,ctx);
+  if (!file || !file.dataUrl) throw new Error('กรุณาเลือกไฟล์ Care Plan');
+  const match=String(file.dataUrl).match(/^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/); if(!match)throw new Error('ไฟล์ไม่ถูกต้อง');
+  const bytes=Utilities.base64Decode(match[2]); if(bytes.length>8000000)throw new Error('ไฟล์ต้องมีขนาดไม่เกิน 8 MB');
+  const mime=match[1], name=String(file.name||'care-plan').replace(/[\\/:*?"<>|]/g,'_').substring(0,120), folder=getCarePlanImportFolder_(), original=folder.createFile(Utilities.newBlob(bytes,mime,name));
+  original.setDescription('Care Plan นำเข้าโดย '+ctx.username+' สำหรับผู้ป่วย '+patientId);
+  let text='';
+  if(/^text\//.test(mime)||/\.(txt|csv|md)$/i.test(name)) text=Utilities.newBlob(bytes,mime,name).getDataAsString('UTF-8');
+  else text=extractCarePlanTextByConversion_(bytes,mime,name);
+  text=String(text||'').replace(/\u0000/g,'').trim(); if(!text)throw new Error('ไม่พบข้อความที่อ่านได้ในไฟล์ กรุณาตรวจไฟล์หรือกรอก Care Plan ด้วยตนเอง');
+  const analysis=analyzeCarePlanText_(text);
+  audit_(ctx,'IMPORT_CARE_PLAN','CARE_PLANS',String(patientId),'นำเข้า '+name);
+  return {ok:true,data:Object.assign(analysis,{PatientID:patientId,SourceFileId:original.getId(),SourceFileName:name,SourceSummary:text.substring(0,1500),PlanDate:dateOnly_(new Date()),StartDate:dateOnly_(new Date()),Version:1,Status:'ร่าง',Notes:'นำเข้าจากไฟล์ '+name+' • กรุณาตรวจทานข้อมูลที่วิเคราะห์ก่อนบันทึก'})};
+}
+
+function extractCarePlanTextByConversion_(bytes,mime,name){
+  const spreadsheet=/spreadsheet|excel|\.xlsx?$/i.test(mime+' '+name),targetMime=spreadsheet?'application/vnd.google-apps.spreadsheet':'application/vnd.google-apps.document',boundary='ltc_'+Utilities.getUuid().replace(/-/g,''),meta=JSON.stringify({name:'อ่าน Care Plan '+name,mimeType:targetMime});
+  const parts=['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+meta+'\r\n--'+boundary+'\r\nContent-Type: '+mime+'\r\n\r\n']; let all=[]; parts.forEach(p=>all=all.concat(Utilities.newBlob(p).getBytes())); all=all.concat(bytes,Utilities.newBlob('\r\n--'+boundary+'--').getBytes());
+  const response=UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&ocrLanguage=th&fields=id',{method:'post',contentType:'multipart/related; boundary='+boundary,payload:all,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},muteHttpExceptions:true});
+  if(response.getResponseCode()<200||response.getResponseCode()>=300)throw new Error('ไม่สามารถอ่านไฟล์ชนิดนี้ได้'); const id=JSON.parse(response.getContentText()).id;
+  try { if(spreadsheet){const ss=SpreadsheetApp.openById(id);return ss.getSheets().map(s=>s.getDataRange().getDisplayValues().map(r=>r.join('\t')).join('\n')).join('\n')} return DocumentApp.openById(id).getBody().getText(); } finally { try{DriveApp.getFileById(id).setTrashed(true)}catch(e){} }
+}
+
+function analyzeCarePlanText_(text){
+  const lines=String(text).split(/\r?\n/).map(x=>x.replace(/^[-•▪●\d.()\s]+/,'').trim()).filter(x=>x.length>2),pick=regex=>lines.filter(x=>regex.test(x)).slice(0,12).join('\n');
+  const problems=pick(/(ปัญหา|วินิจฉัย|ความเสี่ยง|อาการ|โรค)/i),goals=pick(/(เป้าหมาย|วัตถุประสงค์|ผลลัพธ์)/i),activities=pick(/(กิจกรรม|การดูแล|ปฏิบัติ|แนะนำ|ติดตาม|ฟื้นฟู)/i),frequency=pick(/(ความถี่|ครั้ง\/เดือน|ทุกวัน|ทุกสัปดาห์)/i),indicators=pick(/(ตัวชี้วัด|เกณฑ์ประเมิน|ประเมินผล)/i);
+  const equipmentTerms=['เตียงผู้ป่วย','เตียงไฟฟ้า','รถเข็น','ไม้เท้า','walker','วอล์กเกอร์','ถังออกซิเจน','เครื่องดูดเสมหะ','ที่นอนลม','เก้าอี้นั่งถ่าย','ราวจับ','ผ้าอ้อม','เครื่องวัดความดัน']; const lower=String(text).toLowerCase(),equipment=[...new Set(equipmentTerms.filter(term=>lower.includes(term.toLowerCase())))];
+  const fallback=lines.slice(0,8).join('\n'); return {Problems:problems||fallback,Goals:goals,Activities:activities,Frequency:frequency,Indicators:indicators,EquipmentNeeds:equipment.join('\n')};
+}
+
+function getCarePlanImportFolder_(){const props=PropertiesService.getScriptProperties(),key='LTC_CARE_PLAN_FOLDER_ID',existing=props.getProperty(key);if(existing){try{return DriveApp.getFolderById(existing)}catch(e){}}const folder=DriveApp.createFolder('LTC_CarePlan_Imports');props.setProperty(key,folder.getId());return folder}
 
 function clearSensitiveStaffData_() {
   const props = PropertiesService.getScriptProperties();
