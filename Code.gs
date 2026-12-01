@@ -6,7 +6,7 @@
  */
 
 const APP = {
-  VERSION: '1.22.7',
+  VERSION: '1.22.8',
   TZ: 'Asia/Bangkok',
   SESSION_HOURS: 8,
   DEFAULT_ADMIN: 'admin',
@@ -208,6 +208,7 @@ function route_(action, payload, event) {
     case 'deletePatient': return archiveRecord_('PATIENTS', 'PatientID', payload.id, ctx);
     case 'listVisits': return listRecords_('VISITS', payload, ctx);
     case 'saveVisit': return saveVisit_(payload.data, ctx);
+    case 'deleteVisit': return deleteExcessVisit_(payload.id, ctx);
     case 'uploadVisitPhotos': return uploadVisitPhotos_(payload.photos, payload.patientId, ctx);
     case 'getVisitPhotos': return getVisitPhotos_(payload.visitId, ctx);
     case 'listAssessments': return listRecords_('ASSESSMENTS', payload, ctx);
@@ -422,7 +423,7 @@ function dashboard_(ctx, isPublic, workloadMonth) {
   let patients = rowsAsObjects_('PATIENTS').filter(p => String(p.Status).toLowerCase() !== 'archived');
   if (scopedForCg) patients = patients.filter(patient => isPatientAssignedTo_(patient,ctx));
   const patientIds = new Set(patients.map(patient => String(patient.PatientID)));
-  const visits = rowsAsObjects_('VISITS').filter(row => !scopedForCg || patientIds.has(String(row.PatientID)));
+  const visits = rowsAsObjects_('VISITS').filter(row => String(row.Status || '').trim().toLowerCase() !== 'archived' && (!scopedForCg || patientIds.has(String(row.PatientID))));
   const alerts = rowsAsObjects_('ALERTS').filter(row => !scopedForCg || patientIds.has(String(row.PatientID)));
   const today = Utilities.formatDate(new Date(), APP.TZ, 'yyyy-MM-dd');
   const levels = countBy_(patients, 'DependencyLevel');
@@ -466,6 +467,7 @@ function dashboard_(ctx, isPublic, workloadMonth) {
 
 function listRecords_(sheetName, payload, ctx) {
   let rows = rowsAsObjects_(sheetName);
+  if (sheetName === 'VISITS') rows = rows.filter(row => String(row.Status || '').trim().toLowerCase() !== 'archived');
   if (isCg_(ctx)) {
     if (sheetName === 'PATIENTS') rows = rows.filter(row => isPatientAssignedTo_(row,ctx));
     else if (APP.SHEETS[sheetName] && APP.SHEETS[sheetName].includes('PatientID')) {
@@ -809,6 +811,34 @@ function saveVisit_(data, ctx) {
   const alerts = detectAlerts_(visitData, ctx);
   result.alerts = alerts;
   return result;
+}
+
+function deleteExcessVisit_(visitId, ctx) {
+  const id = String(visitId || '').trim();
+  if (!id) throw new Error('กรุณาระบุรายการเยี่ยมที่ต้องการลบ');
+  const visit = rowsAsObjects_('VISITS').find(row => String(row.VisitID) === id && String(row.Status || '').trim().toLowerCase() !== 'archived');
+  if (!visit) throw new Error('ไม่พบรายการเยี่ยม หรือรายการนี้ถูกลบแล้ว');
+  if (isCg_(ctx)) {
+    assertPatientAccess_(visit.PatientID,ctx);
+    const visitor = normalizeAssignee_(visit.Visitor), aliases = cgIdentityAliases_(ctx);
+    if (!visitor || !aliases.some(alias => visitor === alias || visitor.includes(alias) || alias.includes(visitor))) throw new Error('CG ลบได้เฉพาะรายการเยี่ยมที่ตนเองบันทึก');
+  } else requireRole_(ctx,['admin','manager','cm']);
+  if (!completedVisit_(visit)) throw new Error('ลบได้เฉพาะรายการที่มีสถานะเยี่ยมสำเร็จและเกินเกณฑ์เท่านั้น');
+
+  const patient = rowsAsObjects_('PATIENTS').find(row => String(row.PatientID) === String(visit.PatientID));
+  if (!patient) throw new Error('ไม่พบข้อมูลผู้ป่วยของรายการเยี่ยมนี้');
+  const group = normalizePatientGroup_(patient.PatientGroup) || normalizePatientGroup_(patient.DependencyLevel), required = Number(MONTHLY_VISIT_TARGETS[group] || 0);
+  if (!required) throw new Error('ยังไม่สามารถลบได้ กรุณากำหนดกลุ่มผู้ป่วยและเกณฑ์เยี่ยมก่อน');
+  const month = dateOnly_(visit.VisitDate || visit.ScheduleDate || visit.CreatedAt).substring(0,7);
+  const completed = rowsAsObjects_('VISITS').filter(row => String(row.PatientID) === String(visit.PatientID) && String(row.Status || '').trim().toLowerCase() !== 'archived' && completedVisit_(row) && dateOnly_(row.VisitDate || row.ScheduleDate || row.CreatedAt).substring(0,7) === month).sort((a,b) => String(a.VisitDate || a.ScheduleDate || a.CreatedAt).localeCompare(String(b.VisitDate || b.ScheduleDate || b.CreatedAt)) || String(a.CreatedAt || a.VisitID).localeCompare(String(b.CreatedAt || b.VisitID)));
+  if (completed.length <= required) throw new Error('จำนวนการเยี่ยมไม่เกินเกณฑ์ จึงไม่สามารถลบรายการนี้ได้');
+  const removable = new Set(completed.slice(required).map(row => String(row.VisitID)));
+  if (!removable.has(id)) throw new Error('รายการนี้อยู่ภายในจำนวนครั้งตามเกณฑ์ กรุณาเลือกลบเฉพาะรายการที่เกิน');
+
+  const note = String(visit.Notes || '').trim(), deletionNote = '[เก็บรายการเยี่ยมเกินเกณฑ์โดย '+ctx.username+' เมื่อ '+now_()+']';
+  if (!updateById_('VISITS','VisitID',id,{Status:'archived',Notes:[note,deletionNote].filter(Boolean).join('\n'),UpdatedAt:new Date(),UpdatedBy:ctx.username})) throw new Error('ไม่สามารถลบรายการเยี่ยมได้');
+  audit_(ctx,'DELETE_EXCESS_VISIT','VISITS',id,'เก็บรายการเยี่ยมเกินเกณฑ์ เดือน '+month+'; ก่อนลบ '+completed.length+' ครั้ง; เกณฑ์ '+required+' ครั้ง');
+  return {ok:true,id:id,patientId:visit.PatientID,month:month,remainingCompleted:completed.length-1,required:required};
 }
 
 // รูปหลักฐานเก็บเป็นไฟล์ส่วนตัวใน Google Drive และเปิดอ่านผ่าน API หลังยืนยันตัวตนเท่านั้น
