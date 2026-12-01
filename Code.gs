@@ -6,7 +6,7 @@
  */
 
 const APP = {
-  VERSION: '1.22.9',
+  VERSION: '1.22.10',
   TZ: 'Asia/Bangkok',
   SESSION_HOURS: 8,
   DEFAULT_ADMIN: 'admin',
@@ -852,14 +852,13 @@ function uploadVisitPhotos_(photos, patientId, ctx) {
     const bytes = Utilities.base64Decode(match[2]);
     if (bytes.length > 1500000) throw new Error('รูปที่ '+(index+1)+' มีขนาดใหญ่เกิน 1.5 MB');
     const ext = match[1] === 'image/png' ? '.png' : match[1] === 'image/webp' ? '.webp' : '.jpg';
-    const base = String(photo.name || 'visit-photo').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9ก-๙_-]/g, '_').substring(0,60) || 'visit-photo';
-    return {bytes:bytes,mimeType:match[1],ext:ext,base:base,index:index};
+    return {bytes:bytes,mimeType:match[1],ext:ext,index:index};
   });
   const saved = prepared.map(item => {
-    const fileName = Utilities.formatDate(new Date(), APP.TZ, 'yyyyMMdd-HHmmss')+'_'+String(patientId || 'patient').replace(/[^a-zA-Z0-9_-]/g,'')+'_'+(item.index+1)+'_'+item.base+item.ext;
+    const fileName = 'visit_'+String(patientId || 'patient').replace(/[^a-zA-Z0-9_-]/g,'')+'_'+Utilities.getUuid().replace(/-/g,'').substring(0,12)+'_'+(item.index+1)+item.ext;
     const file = folder.createFile(Utilities.newBlob(item.bytes, item.mimeType, fileName));
     file.setDescription('ภาพหลักฐานการเยี่ยมบ้านผู้ป่วย LTC อัปโหลดโดย '+ctx.username);
-    return {fileId:file.getId(),name:fileName,mimeType:item.mimeType};
+    return {fileId:file.getId(),name:'รูปที่ '+(item.index+1),mimeType:item.mimeType};
   });
   audit_(ctx,'UPLOAD_PHOTO','VISITS',String(patientId || ''),'แนบรูปหลักฐาน '+saved.length+' รูป');
   return {ok:true,data:saved};
@@ -871,12 +870,12 @@ function getVisitPhotos_(visitId, ctx) {
   if (!visit) throw new Error('ไม่พบข้อมูลการเยี่ยมบ้าน');
   assertPatientAccess_(visit.PatientID,ctx);
   const refs = parseVisitPhotoRefs_(visit.PhotoURL);
-  const data = refs.slice(0,10).map(ref => {
+  const data = refs.slice(0,10).map((ref,index) => {
     try {
       const file = DriveApp.getFileById(ref.fileId);
       const blob = file.getBlob();
       const mimeType = blob.getContentType() || ref.mimeType || 'image/jpeg';
-      return {fileId:ref.fileId,name:ref.name || file.getName(),mimeType:mimeType,dataUrl:'data:'+mimeType+';base64,'+Utilities.base64Encode(blob.getBytes())};
+      return {fileId:ref.fileId,name:'รูปที่ '+(index+1),mimeType:mimeType,dataUrl:'data:'+mimeType+';base64,'+Utilities.base64Encode(blob.getBytes())};
     } catch (e) { return null; }
   }).filter(Boolean);
   audit_(ctx,'READ_PHOTO','VISITS',visitId,'เปิดรูปหลักฐานการเยี่ยมบ้าน');
