@@ -6,7 +6,7 @@
  */
 
 const APP = {
-  VERSION: '1.24.0',
+  VERSION: '1.24.1',
   TZ: 'Asia/Bangkok',
   SESSION_HOURS: 8,
   DEFAULT_ADMIN: 'admin',
@@ -546,7 +546,20 @@ function exportAssignmentWorkbook_(month, cgName, ctx) {
       const values = assignment.rows.map((r,i)=>[i+1,(r.Prefix||'')+(r.FirstName||'')+' '+(r.LastName||''),r.ADLScore||'',r.Village||'',r.PatientGroup==='1'?'X':'',r.PatientGroup==='2'?'X':'',r.PatientGroup==='3'?'X':'',r.PatientGroup==='4'?'X':'',...r.Weeks.map(w=>w.map(d=>d.substring(8,10)).join(', ')),r.Required,'30 นาที-2 ชม.',r.CG||assignment.cg,r.Status]);
       sheet.getRange(6,1,values.length,16).setValues(values).setVerticalAlignment('middle').setWrap(true).setBorder(true,true,true,true,true,true); sheet.setRowHeights(6,values.length,32);
     }
-    const noteRow=6+Math.max(assignment.rows.length,1)+1; sheet.getRange(noteRow,1,1,16).merge().setValue('หมายเหตุ: กลุ่ม 1 เยี่ยม 2 ครั้ง/เดือน, กลุ่ม 2-3 เยี่ยม 4 ครั้ง/เดือน, กลุ่ม 4 เยี่ยมตามแผนการดูแล').setWrap(true);
+    const noteRow=6+Math.max(assignment.rows.length,1)+1;
+    const footerLines=[
+      'หมายเหตุ : ออกเยี่ยมผู้สูงอายุที่มีภาวะพึ่งพิงตามการจัดแบ่งกลุ่ม กลุ่มที่1 เยี่ยม 2 ครั้ง/เดือน กลุ่ม 2 เยี่ยม 4 ครั้ง/เดือน กลุ่ม 3 เยี่ยม 4 ครั้ง/เดือน',
+      'กลุ่ม 4 เยี่ยม 4-8 ครั้ง/เดือน',
+      'ตามสภาพปัญญาและ ADL อัตราค่าตอบแทน เหมาจ่ายรายเดือน 1,500 บาท /CG 1 คน',
+      'นางศันสนีย์ มีพรม Care manager กำกับและทำ Care Plan ( วันเวลา สามารถเปลี่ยนแปลงได้ตามความเร่งด่วนในการดูแล )'
+    ];
+    footerLines.forEach((line,index)=>sheet.getRange(noteRow+index,1,1,16).merge().setValue(line).setWrap(true).setVerticalAlignment('middle'));
+    const signRow=noteRow+4;
+    sheet.getRange(signRow,9,1,8).merge().setValue('ลงชื่อ................................................ผู้รับรองการปฏิบัติงาน').setHorizontalAlignment('center');
+    sheet.getRange(signRow+1,9,1,8).merge().setValue('( นางศันสนีย์   มีพรม )').setHorizontalAlignment('center');
+    sheet.getRange(signRow+2,9,1,8).merge().setValue('ตำแหน่ง ผู้จัดการการดูแลผู้สูงอายุ').setFontWeight('bold').setHorizontalAlignment('center');
+    sheet.getRange(1,1,signRow+2,16).setFontFamily('Sarabun');
+    sheet.getRange(noteRow,1,4,16).setFontSize(12); sheet.setRowHeight(noteRow,38); sheet.setRowHeights(noteRow+1,3,28); sheet.setRowHeights(signRow,3,27);
     [44,170,45,45,30,30,30,30,75,75,75,75,70,85,150,85].forEach((width,index)=>sheet.setColumnWidth(index+1,width)); sheet.setFrozenRows(5);
     SpreadsheetApp.flush();
     const response=UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/'+temp.getId()+'/export?format=xlsx',{headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},muteHttpExceptions:true});
