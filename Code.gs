@@ -6,7 +6,7 @@
  */
 
 const APP = {
-  VERSION: '1.24.4',
+  VERSION: '1.24.5',
   TZ: 'Asia/Bangkok',
   SESSION_HOURS: 8,
   DEFAULT_ADMIN: 'admin',
@@ -588,7 +588,8 @@ function applyAssignmentPrintXml_(xml) {
 }
 
 function setAssignmentWorkbookPrintLayout_(xlsxBlob) {
-  const files=Utilities.unzip(xlsxBlob).map(function(file){
+  const zipBlob=xlsxBlob.copyBlob().setContentType('application/zip');
+  const files=Utilities.unzip(zipBlob).map(function(file){
     const name=String(file.getName()||'').replace(/\\/g,'/');
     if(!/^xl\/worksheets\/sheet\d+\.xml$/i.test(name))return file;
     return Utilities.newBlob(applyAssignmentPrintXml_(file.getDataAsString('UTF-8')),'application/xml',file.getName());
