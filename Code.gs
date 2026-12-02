@@ -6,7 +6,7 @@
  */
 
 const APP = {
-  VERSION: '1.24.3',
+  VERSION: '1.24.4',
   TZ: 'Asia/Bangkok',
   SESSION_HOURS: 8,
   DEFAULT_ADMIN: 'admin',

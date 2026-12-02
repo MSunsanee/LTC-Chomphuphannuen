@@ -693,8 +693,9 @@
     const objectUrl=URL.createObjectURL(file);try{const image=await loadVisitImageElement_(objectUrl);return {source:image,width:image.naturalWidth,height:image.naturalHeight,close:()=>URL.revokeObjectURL(objectUrl)}}catch(e){URL.revokeObjectURL(objectUrl)}
     const dataUrl=await readVisitBlob_(file,'dataUrl'),image=await loadVisitImageElement_(dataUrl);return {source:image,width:image.naturalWidth,height:image.naturalHeight,close:()=>{}};
   }
-  function visitCanvasBlob_(canvas,quality){return new Promise((resolve,reject)=>{if(canvas.toBlob)return canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('แปลงรูปไม่สำเร็จ')),'image/jpeg',quality);try{const dataUrl=canvas.toDataURL('image/jpeg',quality),binary=atob(dataUrl.split(',')[1]),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);resolve(new Blob([bytes],{type:'image/jpeg'}))}catch(e){reject(e)}})}
-  async function originalVisitPhoto_(file,mimeType){const safe=file.slice(0,file.size,mimeType),dataUrl=await readVisitBlob_(safe,'dataUrl');return {name:file.name,dataUrl:dataUrl}}
+  function visitArrayBufferDataUrl_(buffer,mimeType){const bytes=new Uint8Array(buffer),chunkSize=32768,parts=[];for(let offset=0;offset<bytes.length;offset+=chunkSize)parts.push(String.fromCharCode(...bytes.subarray(offset,Math.min(offset+chunkSize,bytes.length))));return 'data:'+mimeType+';base64,'+btoa(parts.join(''))}
+  async function robustVisitBlobDataUrl_(blob,mimeType){try{return await readVisitBlob_(blob,'dataUrl')}catch(error){let buffer;if(blob.arrayBuffer){buffer=await blob.arrayBuffer()}else{const url=URL.createObjectURL(blob);try{buffer=await fetch(url).then(response=>response.arrayBuffer())}finally{URL.revokeObjectURL(url)}}return visitArrayBufferDataUrl_(buffer,mimeType)}}
+  async function originalVisitPhoto_(file,mimeType){const safe=file.slice(0,file.size,mimeType),dataUrl=await robustVisitBlobDataUrl_(safe,mimeType);return {name:file.name,dataUrl:dataUrl}}
   async function compressVisitPhoto(file){
     if(!looksLikeVisitImageFile_(file))throw new Error('กรุณาเลือกเฉพาะไฟล์รูปภาพ');
     if(file.size>15*1024*1024)throw new Error('รูป '+file.name+' ใหญ่เกิน 15 MB');
@@ -708,7 +709,7 @@
     try{
       if(!decoded.width||!decoded.height)throw new Error('ไม่พบขนาดรูป');
       const max=1024,scale=Math.min(1,max/Math.max(decoded.width,decoded.height)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(decoded.width*scale));canvas.height=Math.max(1,Math.round(decoded.height*scale));const ctx=canvas.getContext('2d');if(!ctx)throw new Error('โทรศัพท์ไม่รองรับการย่อรูป');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(decoded.source,0,0,canvas.width,canvas.height);
-      for(const quality of [.76,.64,.52,.42]){const blob=await visitCanvasBlob_(canvas,quality);if(blob.size<=1450000)return {name:file.name,dataUrl:await readVisitBlob_(blob,'dataUrl')}}
+      for(const quality of [.76,.64,.52,.42]){const dataUrl=canvas.toDataURL('image/jpeg',quality);if(/^data:image\/jpeg;base64,/i.test(dataUrl)&&dataUrl.length<=1950000)return {name:file.name,dataUrl:dataUrl}}
       throw new Error('ไม่สามารถย่อรูป '+file.name+' ให้มีขนาดเหมาะสมได้');
     }catch(error){if(directTypes.includes(detected)&&file.size<=4800000)return originalVisitPhoto_(file,detected);throw error}finally{try{decoded.close()}catch(e){}}
   }
