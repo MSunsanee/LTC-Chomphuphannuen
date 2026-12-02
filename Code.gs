@@ -6,7 +6,7 @@
  */
 
 const APP = {
-  VERSION: '1.24.2',
+  VERSION: '1.24.3',
   TZ: 'Asia/Bangkok',
   SESSION_HOURS: 8,
   DEFAULT_ADMIN: 'admin',
@@ -1077,7 +1077,7 @@ function uploadVisitPhotos_(photos, patientId, ctx) {
     const match = String(photo && photo.dataUrl || '').match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
     if (!match || !allowed.includes(match[1])) throw new Error('รูปที่ '+(index+1)+' ไม่ใช่ไฟล์ JPG, PNG หรือ WEBP');
     const bytes = Utilities.base64Decode(match[2]);
-    if (bytes.length > 1500000) throw new Error('รูปที่ '+(index+1)+' มีขนาดใหญ่เกิน 1.5 MB');
+    if (bytes.length > 5000000) throw new Error('รูปที่ '+(index+1)+' มีขนาดใหญ่เกิน 5 MB');
     const ext = match[1] === 'image/png' ? '.png' : match[1] === 'image/webp' ? '.webp' : '.jpg';
     return {bytes:bytes,mimeType:match[1],ext:ext,index:index};
   });
