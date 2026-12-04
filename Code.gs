@@ -6,7 +6,7 @@
  */
 
 const APP = {
-  VERSION: '1.24.9',
+  VERSION: '1.25.0',
   TZ: 'Asia/Bangkok',
   SESSION_HOURS: 8,
   DEFAULT_ADMIN: 'admin',
@@ -15,7 +15,7 @@ const APP = {
     SETTINGS: ['Key','Value','UpdatedAt','UpdatedBy'],
     USERS: ['UserID','Username','PasswordHash','Salt','DisplayName','Role','Status','LastLogin','CreatedAt','UpdatedAt','MustChangePassword'],
     SESSIONS: ['Token','UserID','Username','Role','CreatedAt','ExpiresAt','LastSeen','Status'],
-    PATIENTS: ['PatientID','CitizenID','Prefix','FirstName','LastName','BirthDate','Age','Sex','Phone','Address','Village','Subdistrict','District','Province','Latitude','Longitude','CareRight','ADLScore','PatientGroup','DependencyLevel','RiskLevel','Status','CM','CG','PrimaryCaregiver','CaregiverPhone','Diseases','DrugAllergy','Medications','StartDate','LastVisit','NextVisit','Consent','Notes','CreatedAt','CreatedBy','UpdatedAt','UpdatedBy'],
+    PATIENTS: ['PatientID','CitizenID','Prefix','FirstName','LastName','BirthDate','Age','Sex','Phone','Address','Village','Subdistrict','District','Province','Latitude','Longitude','CareRight','ADLScore','PatientGroup','DependencyLevel','RiskLevel','Status','DischargeStatus','DischargeDate','CM','CG','PrimaryCaregiver','CaregiverPhone','Diseases','DrugAllergy','Medications','StartDate','LastVisit','NextVisit','Consent','Notes','CreatedAt','CreatedBy','UpdatedAt','UpdatedBy'],
     ASSESSMENTS: ['AssessmentID','PatientID','AssessmentDate','AssessmentType','ADLScore','DependencyLevel','FallRisk','PressureSoreRisk','NutritionRisk','Cognition','Depression','PainScore','CaregiverBurden','EnvironmentRisk','Summary','Assessor','CreatedAt','CreatedBy','FallRiskScore','NutritionScore','SuicideRisk','Advice','AssessmentData','UpdatedAt','UpdatedBy'],
     CARE_PLANS: ['CarePlanID','PatientID','Version','PlanDate','StartDate','EndDate','Problems','Goals','Activities','Frequency','Responsible','Indicators','BudgetPlan','Status','ApprovedBy','ApprovedAt','ReviewDate','EquipmentNeeds','SourceFileId','SourceFileName','SourceSummary','Notes','CreatedAt','CreatedBy','UpdatedAt','UpdatedBy'],
     VISITS: ['VisitID','PatientID','ScheduleDate','VisitDate','StartTime','EndTime','Visitor','VisitType','Status','Temperature','Pulse','Respiration','Systolic','Diastolic','SpO2','DTX','Weight','PainScore','Activities','Problems','Actions','Advice','Referral','NextVisit','Latitude','Longitude','PhotoURL','CMReview','Reviewer','ReviewedAt','Notes','CreatedAt','CreatedBy','UpdatedAt','UpdatedBy'],
@@ -90,6 +90,7 @@ function setupSystem() {
   const usersBeforeSetup = ss.getSheetByName('USERS');
   const hadMustChangePassword = usersBeforeSetup && usersBeforeSetup.getLastColumn() && usersBeforeSetup.getRange(1,1,1,usersBeforeSetup.getLastColumn()).getValues()[0].includes('MustChangePassword');
   Object.keys(APP.SHEETS).forEach(name => ensureSheet_(ss, name, APP.SHEETS[name]));
+  backfillPatientDischargeStatuses_();
   clearSensitiveStaffData_();
   backfillPatientGroups_();
   seedSettings_();
@@ -114,11 +115,12 @@ function ensureSystemReady_() {
   const users = ss.getSheetByName('USERS');
   const missingCore = !patients || !ss.getSheetByName('USERS') || !ss.getSheetByName('SESSIONS');
   const missingPatientGroup = patients && !patients.getRange(1,1,1,Math.max(patients.getLastColumn(),1)).getValues()[0].includes('PatientGroup');
+  const missingPatientDischarge = patients && !patients.getRange(1,1,1,Math.max(patients.getLastColumn(),1)).getValues()[0].includes('DischargeStatus');
   const missingAssessmentData = assessments && !assessments.getRange(1,1,1,Math.max(assessments.getLastColumn(),1)).getValues()[0].includes('AssessmentData');
   const missingCarePlanImports = carePlans && !carePlans.getRange(1,1,1,Math.max(carePlans.getLastColumn(),1)).getValues()[0].includes('EquipmentNeeds');
   const missingStaffUserId = staff && !staff.getRange(1,1,1,Math.max(staff.getLastColumn(),1)).getValues()[0].includes('UserID');
   const missingMustChangePassword = users && !users.getRange(1,1,1,Math.max(users.getLastColumn(),1)).getValues()[0].includes('MustChangePassword');
-  if (missingCore || !assessments || !carePlans || !staff || !ss.getSheetByName('CONTRACTS') || missingPatientGroup || missingAssessmentData || missingCarePlanImports || missingStaffUserId || missingMustChangePassword) setupSystem();
+  if (missingCore || !assessments || !carePlans || !staff || !ss.getSheetByName('CONTRACTS') || missingPatientGroup || missingPatientDischarge || missingAssessmentData || missingCarePlanImports || missingStaffUserId || missingMustChangePassword) setupSystem();
   else {
     clearSensitiveStaffData_();
     backfillPatientGroups_();
@@ -158,6 +160,18 @@ function backfillPatientGroups_() {
     clearDataCache_('PATIENTS');
   }
   return {updated:updated,unresolved:unresolved};
+}
+
+function backfillPatientDischargeStatuses_() {
+  const sheet=SpreadsheetApp.getActiveSpreadsheet().getSheetByName('PATIENTS');
+  if (!sheet || sheet.getLastRow()<2) return {updated:0};
+  const headers=sheet.getRange(1,1,1,sheet.getLastColumn()).getValues()[0].map(String),statusCol=headers.indexOf('Status'),dischargeCol=headers.indexOf('DischargeStatus');
+  if (statusCol<0 || dischargeCol<0) return {updated:0};
+  const rowCount=sheet.getLastRow()-1,statuses=sheet.getRange(2,statusCol+1,rowCount,1).getValues(),discharges=sheet.getRange(2,dischargeCol+1,rowCount,1).getValues();
+  let updated=0;
+  statuses.forEach((row,index)=>{if(String(discharges[index][0]||'').trim())return;const value=String(row[0]||'').trim().toLowerCase();let discharge='';if(['เสียชีวิต','deceased'].includes(value))discharge='เสียชีวิต';else if(['ย้ายพื้นที่','ย้ายภูมิลำเนา'].includes(value))discharge='ย้ายภูมิลำเนา';else if(['ดีขึ้น','จำหน่ายดีขึ้น'].includes(value))discharge='ดีขึ้น';if(discharge){discharges[index][0]=discharge;statuses[index][0]='จำหน่าย';updated++}});
+  if (updated){sheet.getRange(2,statusCol+1,rowCount,1).setValues(statuses);sheet.getRange(2,dischargeCol+1,rowCount,1).setValues(discharges);clearDataCache_('PATIENTS')}
+  return {updated:updated};
 }
 
 function backfillPatientGroups() {
@@ -354,7 +368,41 @@ function logout_(token, ctx) {
 }
 
 function isCurrentCarePatient_(patient) {
-  return !['archived','เสียชีวิต','deceased','ย้ายพื้นที่','ส่งต่อ','referred'].includes(String(patient && patient.Status || '').trim().toLowerCase());
+  const discharge=patientDischargeStatus_(patient);
+  return !discharge && !['archived','เสียชีวิต','deceased','ย้ายพื้นที่','ย้ายภูมิลำเนา','ส่งต่อ','referred','จำหน่าย'].includes(String(patient && patient.Status || '').trim().toLowerCase());
+}
+
+function patientDischargeStatus_(patient) {
+  const direct=String(patient && patient.DischargeStatus || '').trim();
+  if (direct) return direct;
+  const legacy=String(patient && patient.Status || '').trim().toLowerCase();
+  if (['เสียชีวิต','deceased'].includes(legacy)) return 'เสียชีวิต';
+  if (['ย้ายพื้นที่','ย้ายภูมิลำเนา'].includes(legacy)) return 'ย้ายภูมิลำเนา';
+  if (['ดีขึ้น','จำหน่ายดีขึ้น'].includes(legacy)) return 'ดีขึ้น';
+  return '';
+}
+
+function patientDischargeDate_(patient) {
+  return dateOnly_(patient && (patient.DischargeDate || patient.UpdatedAt));
+}
+
+function formatDateThai_(value) {
+  const iso=dateOnly_(value),match=iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return match ? match[3]+'/'+match[2]+'/'+(Number(match[1])+543) : iso;
+}
+
+function patientRelevantForAssignmentMonth_(patient, month) {
+  if (String(patient && patient.Status || '').trim().toLowerCase()==='archived') return false;
+  const discharge=patientDischargeStatus_(patient);
+  if (!discharge) return isCurrentCarePatient_(patient);
+  const dischargeMonth=patientDischargeDate_(patient).substring(0,7);
+  return !dischargeMonth || String(month)<=dischargeMonth;
+}
+
+function patientAssignmentStatus_(patient, month, normalStatus) {
+  const discharge=patientDischargeStatus_(patient),date=patientDischargeDate_(patient);
+  if (!discharge || (date && String(month)<date.substring(0,7))) return normalStatus;
+  return 'จำหน่าย: '+discharge+(date?' วันที่ '+formatDateThai_(date):'');
 }
 
 function completedVisit_(visit) {
@@ -509,7 +557,7 @@ function listRecords_(sheetName, payload, ctx) {
 function getAssignments_(month, cgName, ctx) {
   month = String(month || '').trim();
   if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('กรุณาเลือกเดือนให้ถูกต้อง');
-  let patients = rowsAsObjects_('PATIENTS').filter(isCurrentCarePatient_);
+  let patients = rowsAsObjects_('PATIENTS').filter(patient => patientRelevantForAssignmentMonth_(patient,month));
   if (isCg_(ctx)) patients = patients.filter(patient => isPatientAssignedTo_(patient,ctx));
   const selected = normalizeAssignee_(isCg_(ctx) ? visitorNameForCtx_(ctx) : cgName);
   if (selected) patients = patients.filter(patient => {
@@ -523,9 +571,10 @@ function getAssignments_(month, cgName, ctx) {
     const completed = patientVisits.filter(completedVisit_), group = normalizePatientGroup_(patient.PatientGroup) || normalizePatientGroup_(patient.DependencyLevel), required = Number(MONTHLY_VISIT_TARGETS[group] || 0);
     const weeks = [[],[],[],[]];
     completed.forEach(visit => { const date = dateOnly_(visit.VisitDate || visit.ScheduleDate); const day = Number(date.substring(8,10)); if (day) weeks[Math.min(Math.floor((day-1)/7),3)].push(date); });
-    return {PatientID:patient.PatientID,Prefix:patient.Prefix,FirstName:patient.FirstName,LastName:patient.LastName,ADLScore:patient.ADLScore,Village:patient.Village,PatientGroup:group,CG:patient.CG,Required:required,Completed:completed.length,Weeks:weeks,Status:required ? (completed.length >= required ? 'ครบเกณฑ์' : 'ขาด '+(required-completed.length)+' ครั้ง') : 'ยังไม่กำหนดกลุ่ม'};
+    const normalStatus=required ? (completed.length >= required ? 'ครบเกณฑ์' : 'ขาด '+(required-completed.length)+' ครั้ง') : 'ยังไม่กำหนดกลุ่ม';
+    return {PatientID:patient.PatientID,Prefix:patient.Prefix,FirstName:patient.FirstName,LastName:patient.LastName,ADLScore:patient.ADLScore,Village:patient.Village,PatientGroup:group,CG:patient.CG,Required:required,Completed:completed.length,Weeks:weeks,DischargeStatus:patientDischargeStatus_(patient),DischargeDate:patientDischargeDate_(patient),Status:patientAssignmentStatus_(patient,month,normalStatus)};
   }).sort((a,b) => String(a.CG || '').localeCompare(String(b.CG || ''),'th') || String(a.FirstName || '').localeCompare(String(b.FirstName || ''),'th'));
-  const cgNames = [...new Set(rowsAsObjects_('PATIENTS').filter(isCurrentCarePatient_).map(row => String(row.CG || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b,'th'));
+  const cgNames = [...new Set(rowsAsObjects_('PATIENTS').filter(patient => patientRelevantForAssignmentMonth_(patient,month)).map(row => String(row.CG || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b,'th'));
   return {ok:true,data:{month:month,cg:selected ? (rows[0] && rows[0].CG || cgName || visitorNameForCtx_(ctx)) : '',cgNames:isCg_(ctx)?[visitorNameForCtx_(ctx)]:cgNames,rows:rows,summary:{patients:rows.length,required:rows.reduce((s,r)=>s+r.Required,0),completed:rows.reduce((s,r)=>s+r.Completed,0),completePatients:rows.filter(r=>r.Required&&r.Completed>=r.Required).length}}};
 }
 
@@ -965,9 +1014,10 @@ function savePatient_(data, ctx) {
   if (!data || typeof data !== 'object') throw new Error('ข้อมูลผู้ป่วยไม่ถูกต้อง');
   const role = String(ctx && ctx.role || '').trim().toLowerCase();
   if (!['admin','manager','cm','cg'].includes(role)) throw new Error('คุณไม่มีสิทธิ์บันทึกข้อมูลผู้ป่วย');
+  validatePatientDischarge_(data);
   if (!isCg_(ctx)) return saveRecord_('PATIENTS','PatientID','PT',data,ctx);
 
-  const allowed = ['PatientID','CitizenID','Prefix','FirstName','LastName','BirthDate','Age','Sex','Phone','Address','Village','Subdistrict','District','Province','CareRight','ADLScore','PatientGroup','DependencyLevel','RiskLevel','Status','PrimaryCaregiver','CaregiverPhone','Diseases','DrugAllergy','Medications','StartDate','NextVisit','Consent','Notes'];
+  const allowed = ['PatientID','CitizenID','Prefix','FirstName','LastName','BirthDate','Age','Sex','Phone','Address','Village','Subdistrict','District','Province','CareRight','ADLScore','PatientGroup','DependencyLevel','RiskLevel','Status','DischargeStatus','DischargeDate','PrimaryCaregiver','CaregiverPhone','Diseases','DrugAllergy','Medications','StartDate','NextVisit','Consent','Notes'];
   const clean = sanitizeObject_(data,allowed), existingId = String(clean.PatientID || '').trim();
   if (existingId) {
     const existing = rowsAsObjects_('PATIENTS').find(patient => String(patient.PatientID) === existingId);
@@ -979,6 +1029,14 @@ function savePatient_(data, ctx) {
   clean.CG = cgName;
   if (!existingId && !clean.Status) clean.Status = 'กำลังดูแล';
   return saveRecord_('PATIENTS','PatientID','PT',clean,ctx);
+}
+
+function validatePatientDischarge_(data) {
+  const status=String(data && data.DischargeStatus || '').trim(),allowed=['ดีขึ้น','เสียชีวิต','ย้ายภูมิลำเนา'];
+  if (status && !allowed.includes(status)) throw new Error('สถานะการจำหน่ายไม่ถูกต้อง');
+  if (status && !dateOnly_(data.DischargeDate)) throw new Error(status==='เสียชีวิต'?'กรุณาระบุวันที่เสียชีวิต':'กรุณาระบุวันที่จำหน่าย');
+  if (status && data) data.Status='จำหน่าย';
+  if (!status && data) { data.DischargeDate=''; if(String(data.Status||'').trim()==='จำหน่าย')data.Status='กำลังดูแล'; }
 }
 
 function savePatientLinkedRecord_(sheetName, idField, prefix, data, ctx) {
